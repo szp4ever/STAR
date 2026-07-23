@@ -1,0 +1,29 @@
+# Core
+torch==2.5.1+cu124
+torchvision==0.20.1+cu124
+torchaudio==2.5.1+cu124
+
+# GNN
+torch_geometric==2.7.0
+pyg_lib
+torch_scatter
+torch_sparse
+torch_cluster
+
+# Vision / Language models
+transformers==4.47.1
+peft==0.14.0
+open_clip_torch==3.3.0
+timm==1.0.26
+
+# Training utilities
+mmengine==0.10.7
+einops==0.8.2
+scikit-learn
+
+# General
+numpy
+pillow
+matplotlib
+tqdm
+pyyaml

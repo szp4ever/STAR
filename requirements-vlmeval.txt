@@ -1,0 +1,9 @@
+# VLMEvalKit: editable install (entry is third_party/VLMEvalKit/run.py, not python -m vlmeval.run).
+#
+# Full deps (may fail on Windows without MSVC when building polygon3):
+#   pip install -e ./third_party/VLMEvalKit
+#
+# If polygon3 build fails, install the metapackage without deps (you likely already have the rest):
+#   pip install -e ./third_party/VLMEvalKit --no-deps
+
+-e ./third_party/VLMEvalKit

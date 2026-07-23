@@ -24,7 +24,6 @@ pip install -r requirements.txt
 pip install -r requirements-vlmeval.txt
 ```
 
-If PyTorch/PyG wheel installation fails, install the wheels that match your CUDA and PyTorch version first, then install the remaining requirements.
 
 Set model and data paths:
 
@@ -32,17 +31,6 @@ Set model and data paths:
 export GNNLLAVA_MODEL_ROOT=/path/to/models
 export GNNLLAVA_DATA_ROOT=/path/to/data
 ```
-
-Expected data layout:
-
-```text
-${GNNLLAVA_DATA_ROOT}/
-  llava_instruct/
-    llava_instruct_150k.json
-    train2017/
-```
-
-You can also pass paths directly with `--model-path`, `--data-path`, and `--image-root`.
 
 ## Training
 
@@ -72,8 +60,6 @@ configs/vqa_llava15_7b_v16.py
 ```
 
 ## Evaluation
-
-Final evaluation uses both the visual and textual branches:
 
 ```bash
 python eval_textual_vqa.py \
