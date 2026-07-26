@@ -7,7 +7,7 @@ Multimodal large language models (MLLMs) have emerged as a dominant paradigm for
 ## Method
 
 ```markdown
-![Method Overview](./METHOD.png)
+![](https://github.com/szp4ever/SCORE/blob/main/METHOD.png)
 ```
 
 ## Environment
