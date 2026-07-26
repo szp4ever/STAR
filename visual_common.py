@@ -1,10 +1,3 @@
-#!/usr/bin/env python3
-"""Shared utilities for GraphLLaVA visual-side experiments.
-
-These scripts are intended to run from the GraphLLaVA project root on the
-target server, e.g. /hy-tmp/graphllava. They reuse the existing GNNLLaVA code
-without modifying training or evaluation files.
-"""
 from __future__ import annotations
 
 import base64

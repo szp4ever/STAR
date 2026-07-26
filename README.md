@@ -1,15 +1,13 @@
-# TODO: Paper Title
+# STAR: Structure-aware Token Highlighter with Gap Bridging for Enhancing Multimodal Large Language Models
 
 ## Abstract
 
-TODO: Add the paper abstract here.
+Multimodal large language models (MLLMs) have emerged as a dominant paradigm for multimodal reasoning by integrating visual perception with language understanding. Despite the progress, the performance of recent approaches remains unsatisfactory due to potential background visual tokens irrelevant to textual queries and the knowledge gap between queries and proper reasoning. Towards this end, we propose a novel approach named Structure-aware Token Highlighter with Gap Bridging (STAR) to enhance MLLM reasoning. The core of our proposed STAR is to enhance both visual and textual tokens from the perspective of cross-modal relation exploration and knowledge gap bridging, respectively. In particular, we first build a query-conditioned graph to capture the affinity relationships among visual tokens in the context. More importantly, we build a structure-aware token highlighter, which measures the relevance of visual tokens to queries to amplify the positive signals while restraining negative ones. In addition, we estimate the latent knowledge gap in existing textual tokens using the cross-attention mechanism, which guides the incorporation of new bridging tokens from a dynamic knowledge token bank for an enhanced reasoning trajectory. Extensive experiments on benchmark datasets validate the effectiveness of the proposed STAR in comparison to competitive baselines. 
 
 ## Method
 
-TODO: Add the method figure here.
-
 ```markdown
-![Method Overview](assets/method.png)
+![Method Overview](./METHOD.png)
 ```
 
 ## Environment
