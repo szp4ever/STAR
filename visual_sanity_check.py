@@ -1,10 +1,4 @@
 #!/usr/bin/env python3
-"""M0 visual-side sanity check.
-
-Checks that the existing GNNLLaVA visual branch produces non-degenerate visual
-weights on a small benchmark subset. This corresponds to the visual part of
-R001/M0 in EXPERIMENT_PLAN.md.
-"""
 from __future__ import annotations
 
 import argparse

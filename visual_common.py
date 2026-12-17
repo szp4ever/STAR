@@ -22,11 +22,6 @@ if str(ROOT) not in sys.path:
 
 
 def restrict_visible_gpu(gpu: str | int | None) -> None:
-    """Restrict this process to a physical GPU before loading the model.
-
-    With CUDA_VISIBLE_DEVICES=4, libraries see that physical card as cuda:0.
-    This matches GNNLLaVA.from_pretrained(... device_map='auto').
-    """
     if gpu is None:
         return
     gpu_s = str(gpu).strip()

@@ -1,13 +1,3 @@
-"""Resolve model and dataset paths: CLI > env > config literals > hub fallback.
-
-Env (optional unless training without literals):
-  GNNLLAVA_MODEL_PATH     - HF snapshot directory (after CLI)
-  GNNLLAVA_MODEL_ROOT     - parent directory; join with config model_local_dir
-  GNNLLAVA_MODEL_HUB      - Hugging Face repo id if no local path
-  GNNLLAVA_DATA_PATH      - full path to LLaVA-Instruct JSON
-  GNNLLAVA_IMAGE_ROOT     - full path to COCO train2017 (or image folder)
-  GNNLLAVA_DATA_ROOT      - dataset root; JSON at ROOT / data_relpath, images at ROOT / image_relpath
-"""
 from __future__ import annotations
 
 import os

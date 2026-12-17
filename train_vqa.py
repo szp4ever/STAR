@@ -1,34 +1,3 @@
-"""
-train_vqa.py — Train GNN Token Selector on LLaVA-1.5 (v13).
-
-Only GNN selector is trained (~3M params).
-LLaVA LLM + CLIP encoder + MLP projector are all frozen (4-bit NF4).
-KG module and FiLM modulation_alpha removed in v13.
-
-Usage (single GPU):
-    python train_vqa.py --config configs/vqa_llava15.py --work_dir work_dirs/vqa --run_name run1
-
-Usage (multi-GPU, torchrun):
-    torchrun --nproc_per_node=8 train_vqa.py --config configs/vqa_llava15.py \
-        --work_dir work_dirs/vqa --run_name run1
-
-Multi-GPU strategy: each rank loads a full 4-bit model independently (no model
-sharding). Only the ~3M trainable GNN parameters are gradient-synced via
-all_reduce after each backward pass. The 4-bit quantised LLaVA weights are
-never communicated across GPUs, avoiding bitsandbytes DDP incompatibility.
-Effective batch size = batch_size * grad_accum * world_size.
-
-Data format (LLaVA-Instruct-150K subset):
-    JSON list of:
-    {
-        "id": "...",
-        "image": "filename.jpg",          # relative to image_root
-        "conversations": [
-            {"from": "human", "value": "<image>\nQuestion text"},
-            {"from": "gpt",   "value": "Answer text"}
-        ]
-    }
-"""
 import argparse
 import json
 import logging
@@ -56,16 +25,7 @@ logger = logging.getLogger(__name__)
 IGNORE_INDEX = -100
 
 
-# ─────────────────────────────────────────────────────────────
-# Dataset
-# ─────────────────────────────────────────────────────────────
-
 class LLaVAInstructDataset(torch.utils.data.Dataset):
-    """LLaVA-Instruct-150K format dataset for HF-native LLaVA-1.5.
-
-    Returns tokenized prompt+answer with image tensor.
-    Prompt positions in labels are masked with IGNORE_INDEX.
-    """
 
     def __init__(self, data_path: str, image_root: str, processor,
                  max_length: int = 1024):
@@ -144,13 +104,9 @@ def collate_fn(batch):
     }
 
 
-# ─────────────────────────────────────────────────────────────
-# Training
-# ─────────────────────────────────────────────────────────────
-
-def _gnn_state(model) -> dict:
+def _gnn_state(model, graph_only: bool) -> dict:
     """Collect all trainable module state dicts for checkpointing."""
-    d = {"gnn_selector": model.gnn_selector.state_dict()}
+    d = {"gnn_selector": model.gnn_selector.state_dict(), "affinity_graph_only": graph_only}
     if getattr(model, "adaptive_norm", None) is not None:
         d["adaptive_norm"] = model.adaptive_norm.state_dict()
     return d
@@ -158,7 +114,7 @@ def _gnn_state(model) -> dict:
 
 def train(cfg, work_dir: str, seed: int = 42, run_name: str = "run",
           path_cli=None, max_steps: int = None, resume_from: str = None,
-          rank: int = 0, world_size: int = 1):
+          rank: int = 0, world_size: int = 1, init_affinity_from: str = None):
     resolve_training_paths(cfg, path_cli)
     torch.manual_seed(seed + rank)
     device = f"cuda:{rank}" if torch.cuda.is_available() else "cpu"
@@ -168,17 +124,12 @@ def train(cfg, work_dir: str, seed: int = 42, run_name: str = "run",
     if is_main:
         run_dir.mkdir(parents=True, exist_ok=True)
     if world_size > 1:
-        dist.barrier(device_ids=[rank])  # wait for rank 0 to create run_dir
+        dist.barrier(device_ids=[rank])
 
     exp_logger = ExpLogger(str(run_dir), run_name) if is_main else None
     if is_main:
         logger.info(f"Run dir: {run_dir}")
 
-    # ── model ──
-    # Each rank loads a full 4-bit model independently (no model sharding).
-    # Only the ~3M trainable GNN parameters are gradient-synced via all_reduce.
-    # The 4-bit quantised LLaVA weights are never communicated across GPUs,
-    # avoiding bitsandbytes DDP incompatibility.
     model = GNNLLaVA.from_pretrained(
         model_path=cfg.model_path,
         gnn_hidden_dim=cfg.gnn_hidden_dim,
@@ -196,6 +147,24 @@ def train(cfg, work_dir: str, seed: int = 42, run_name: str = "run",
         norm_vision_tokens=getattr(cfg, "norm_vision_tokens", False),
         vision_token_target_norm=getattr(cfg, "vision_token_target_norm", 13.0),
     )
+    graph_only = init_affinity_from is not None
+    resume_ckpt = None
+    if resume_from is not None:
+        resume_ckpt = torch.load(resume_from, map_location="cpu", weights_only=False)
+        model.gnn_selector.load_selector_state(resume_ckpt["gnn_selector"])
+        graph_only = resume_ckpt.get("affinity_graph_only", False)
+        if getattr(cfg, "use_affinity_graph", False) and model.gnn_selector.affinity_graph is None:
+            raise ValueError("Use --init-affinity-from to add the graph to a legacy checkpoint.")
+    elif init_affinity_from is not None:
+        visual_ckpt = torch.load(init_affinity_from, map_location="cpu", weights_only=True)
+        model.load_modules(visual_ckpt)
+        model.gnn_selector.enable_affinity_graph()
+    elif getattr(cfg, "use_affinity_graph", False):
+        model.gnn_selector.enable_affinity_graph()
+
+    if graph_only:
+        model.requires_grad_(False)
+        model.gnn_selector.affinity_graph.requires_grad_(True)
     if getattr(cfg, "gradient_checkpointing", False):
         if hasattr(model.llava, "gradient_checkpointing_enable"):
             model.llava.gradient_checkpointing_enable()
@@ -212,7 +181,6 @@ def train(cfg, work_dir: str, seed: int = 42, run_name: str = "run",
     if is_main:
         logger.info(f"Trainable: {trainable:,} / {total:,} ({100*trainable/total:.3f}%)")
 
-    # ── data ──
     dataset = LLaVAInstructDataset(
         data_path=cfg.data_path,
         image_root=cfg.image_root,
@@ -234,11 +202,10 @@ def train(cfg, work_dir: str, seed: int = 42, run_name: str = "run",
     if is_main:
         logger.info(f"Dataset: {len(dataset)} samples, {len(loader)} steps/epoch")
 
-    # ── optimizer + scheduler ──
     grad_accum = getattr(cfg, "grad_accum", 1)
-    trainable_params = list(model.gnn_selector.parameters())
+    trainable_params = [p for p in model.gnn_selector.parameters() if p.requires_grad]
     if model.adaptive_norm is not None:
-        trainable_params += list(model.adaptive_norm.parameters())
+        trainable_params += [p for p in model.adaptive_norm.parameters() if p.requires_grad]
     for p in model.llava.parameters():
         p.requires_grad_(False)
     optimizer = AdamW(trainable_params, lr=getattr(cfg, "lr", 2e-4),
@@ -253,14 +220,11 @@ def train(cfg, work_dir: str, seed: int = 42, run_name: str = "run",
     scheduler = SequentialLR(optimizer, [warmup, cosine], milestones=[warmup_steps])
     scaler = GradScaler("cuda")
 
-    # ── resume ──
     start_epoch = 1
     resume_global_step = 0
-    if resume_from is not None:
+    if resume_ckpt is not None:
         if is_main:
             logger.info(f"Resuming from: {resume_from}")
-        resume_ckpt = torch.load(resume_from, map_location="cpu", weights_only=False)
-        model.gnn_selector.load_state_dict(resume_ckpt["gnn_selector"])
         if "optimizer" in resume_ckpt:
             optimizer.load_state_dict(resume_ckpt["optimizer"])
         if "scheduler" in resume_ckpt:
@@ -302,8 +266,8 @@ def train(cfg, work_dir: str, seed: int = 42, run_name: str = "run",
         if steps_to_skip > 0 and is_main:
             logger.info(f"  Skipping {steps_to_skip} micro-steps (already trained)")
 
-        score_std_buf = []   # rolling buffer for score_std smoothing
-        score_ent_buf = []   # rolling buffer for binary entropy smoothing
+        score_std_buf = []
+        score_ent_buf = []
 
         for batch_idx, batch in enumerate(pbar):
             if batch_idx < steps_to_skip:
@@ -312,7 +276,6 @@ def train(cfg, work_dir: str, seed: int = 42, run_name: str = "run",
             labels       = batch["labels"].to(device)
             pixel_values = batch["pixel_values"].to(device, dtype=torch.float16)
             attention_mask = batch["attention_mask"].to(device)
-            # Update model's λ_t so gnn_llava.py can use it for distill weight compensation
             t_frac_cur = min(1.0, global_step / max(1, cfg.lambda_t_warmup_steps))
             lambda_t_cur = (cfg.lambda_t_start
                             + (cfg.lambda_t_end - cfg.lambda_t_start) * t_frac_cur)
@@ -341,7 +304,6 @@ def train(cfg, work_dir: str, seed: int = 42, run_name: str = "run",
 
             if micro_step % grad_accum == 0:
                 if world_size > 1:
-                    # Sync scaled gradients across ranks before unscaling.
                     for p in trainable_params:
                         if p.grad is not None:
                             dist.all_reduce(p.grad, op=dist.ReduceOp.AVG)
@@ -351,8 +313,6 @@ def train(cfg, work_dir: str, seed: int = 42, run_name: str = "run",
                 torch.nn.utils.clip_grad_norm_(trainable_params, 1.0)
                 scaler.step(optimizer)
                 scaler.update()
-                # Keep scaler scale in sync across ranks to avoid gradient
-                # magnitude mismatch in the next accumulation window.
                 if world_size > 1:
                     scale_tensor = torch.tensor(scaler.get_scale(), device=device)
                     dist.broadcast(scale_tensor, src=0)
@@ -361,13 +321,12 @@ def train(cfg, work_dir: str, seed: int = 42, run_name: str = "run",
                 scheduler.step()
                 optimizer.zero_grad()
                 global_step += 1
-                model.step()   # advance model's internal phase counter
+                model.step()
 
                 if is_main:
                     if model._last_score_map is not None:
                         sm = model._last_score_map.squeeze().float()
                         score_std_buf.append(sm.std().item())
-                        # binary entropy: H(p) = -p*log(p) - (1-p)*log(1-p)
                         p = sm.clamp(1e-6, 1 - 1e-6)
                         bin_ent = -(p * p.log() + (1 - p) * (1 - p).log()).mean().item()
                         score_ent_buf.append(bin_ent)
@@ -402,7 +361,7 @@ def train(cfg, work_dir: str, seed: int = 42, run_name: str = "run",
                         torch.save({
                             "step": global_step,
                             "gnn_hidden_dim": cfg.gnn_hidden_dim,
-                            **_gnn_state(model),
+                            **_gnn_state(model, graph_only),
                         }, ckpt)
                         logger.info(f"[DRY RUN] checkpoint saved → {ckpt}")
                         logger.info("[DRY RUN] ALL CHECKS PASSED — safe to run full training")
@@ -414,7 +373,7 @@ def train(cfg, work_dir: str, seed: int = 42, run_name: str = "run",
                             "epoch": epoch, "global_step": global_step,
                             "gnn_hidden_dim": cfg.gnn_hidden_dim,
                             "gnn_text_dim": cfg.gnn_text_dim,
-                            **_gnn_state(model),
+                            **_gnn_state(model, graph_only),
                             "optimizer": optimizer.state_dict(),
                             "scheduler": scheduler.state_dict(),
                             "scaler": scaler.state_dict(),
@@ -428,7 +387,6 @@ def train(cfg, work_dir: str, seed: int = 42, run_name: str = "run",
                     return loss.item() * grad_accum
 
         avg_loss = epoch_loss / len(loader)
-        # Multi-GPU: average loss across all ranks before logging.
         if world_size > 1:
             loss_tensor = torch.tensor(avg_loss, device=device)
             dist.all_reduce(loss_tensor, op=dist.ReduceOp.AVG)
@@ -444,7 +402,7 @@ def train(cfg, work_dir: str, seed: int = 42, run_name: str = "run",
                 "global_step": global_step,
                 "gnn_hidden_dim": cfg.gnn_hidden_dim,
                 "gnn_text_dim": cfg.gnn_text_dim,
-                **_gnn_state(model),
+                **_gnn_state(model, graph_only),
                 "optimizer": optimizer.state_dict(),
                 "scheduler": scheduler.state_dict(),
                 "scaler": scaler.state_dict(),
@@ -458,7 +416,7 @@ def train(cfg, work_dir: str, seed: int = 42, run_name: str = "run",
                     "global_step": global_step,
                     "gnn_hidden_dim": cfg.gnn_hidden_dim,
                     "gnn_text_dim": cfg.gnn_text_dim,
-                    **_gnn_state(model),
+                    **_gnn_state(model, graph_only),
                     "optimizer": optimizer.state_dict(),
                     "scheduler": scheduler.state_dict(),
                     "scaler": scaler.state_dict(),
@@ -477,10 +435,6 @@ def train(cfg, work_dir: str, seed: int = 42, run_name: str = "run",
     return best_loss
 
 
-# ─────────────────────────────────────────────────────────────
-# Entry point
-# ─────────────────────────────────────────────────────────────
-
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", required=True)
@@ -491,8 +445,13 @@ def main():
                         help="Run 5 opt-steps only; verify checkpoint/log paths then exit.")
     parser.add_argument("--max_steps", type=int, default=None,
                         help="Stop training after this many optimizer steps (for smoke tests).")
-    parser.add_argument("--resume", default=None, dest="resume_from",
-                        help="Path to checkpoint to resume from (e.g. epoch_1.pth or step_5000.pth).")
+    checkpoint_args = parser.add_mutually_exclusive_group()
+    checkpoint_args.add_argument("--resume", default=None, dest="resume_from",
+                                 help="Continue training from a visual checkpoint.")
+    checkpoint_args.add_argument("--init-affinity-from",
+                                 help="Load visual weights and train only the affinity graph.")
+    parser.add_argument("--affinity-graph", action="store_true",
+                        help="Enable the affinity graph when training the visual branch from scratch.")
     parser.add_argument("--model-path", default=None, dest="model_path_cli",
                         help="Override model snapshot dir or Hub id (overrides env).")
     parser.add_argument("--data-root", default=None, dest="data_root_cli",
@@ -505,6 +464,8 @@ def main():
 
     from mmengine.config import Config
     cfg = Config.fromfile(args.config)
+    if args.affinity_graph:
+        cfg.use_affinity_graph = True
     if args.dry_run:
         cfg.dry_run = True
     path_cli = {}
@@ -517,13 +478,11 @@ def main():
     if args.image_root_cli:
         path_cli["image_root"] = args.image_root_cli
 
-    # torchrun sets LOCAL_RANK / WORLD_SIZE / RANK env vars automatically.
-    # Falls back to single-GPU mode when these are absent.
     local_rank  = int(os.environ.get("LOCAL_RANK", 0))
     world_size  = int(os.environ.get("WORLD_SIZE", 1))
 
     if world_size > 1:
-        torch.cuda.set_device(local_rank)   # must be before init_process_group
+        torch.cuda.set_device(local_rank)
         dist.init_process_group(backend="nccl", device_id=torch.device(f"cuda:{local_rank}"))
         if local_rank == 0:
             logger.info(f"Multi-GPU mode: world_size={world_size}")
@@ -533,6 +492,7 @@ def main():
               path_cli=path_cli if path_cli else None,
               max_steps=args.max_steps,
               resume_from=args.resume_from,
+              init_affinity_from=args.init_affinity_from,
               rank=local_rank,
               world_size=world_size)
     finally:

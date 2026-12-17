@@ -1,10 +1,4 @@
 #!/usr/bin/env python3
-"""Visual-branch efficiency and overhead statistics.
-
-Reports parameter counts and inference latency for the current visual
-reweighting branch. This supports the efficiency/overhead part of the plan
-without doing a hyperparameter sweep.
-"""
 from __future__ import annotations
 
 import argparse

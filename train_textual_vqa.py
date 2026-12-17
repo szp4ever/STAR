@@ -1,10 +1,3 @@
-"""
-Train the knowledge-gap textual token branch on the same LLaVA-Instruct data.
-
-This script is intentionally separate from train_vqa.py. It loads the existing
-visual branch, optionally restores a visual checkpoint, freezes it, and trains
-only KnowledgeGapTextTokenModule.
-"""
 import argparse
 import logging
 import os
@@ -90,7 +83,7 @@ def _question_embeds_from_prompt(model, input_ids, attention_mask, labels):
     return _pad_3d(q_embeds), _pad_1d(q_masks, 0).bool(), answer_pos
 
 
-def _visual_branch(model, pixel_values, input_ids):
+def _visual_branch(model, pixel_values, input_ids, attention_mask, labels):
     llava = model.llava
     vfl = llava.config.vision_feature_layer
     vfss = llava.config.vision_feature_select_strategy
@@ -105,10 +98,10 @@ def _visual_branch(model, pixel_values, input_ids):
         selected = hidden[:, 1:, :] if vfss == "default" else hidden
         selected = selected.float()
 
-        q_all = model._extract_question_embeds(input_ids).float()
-        score_map, _, _, _ = model.gnn_selector(
+        question_context = model._extract_question_embeds(input_ids, attention_mask, labels)
+        score_map, _, _, _ = model._score_visual_tokens(
             selected,
-            q_all,
+            question_context,
             pseudo_label=None,
             lambda_t=1.0,
         )
@@ -340,7 +333,7 @@ def train(cfg, work_dir, run_name, seed=42, max_steps=None, resume_from=None,
 
             with torch.no_grad():
                 reweighted_visual, projected_visual = _visual_branch(
-                    model, pixel_values, input_ids,
+                    model, pixel_values, input_ids, attention_mask, labels,
                 )
                 question_embeds, question_mask, insert_pos = _question_embeds_from_prompt(
                     model, input_ids, attention_mask, labels,

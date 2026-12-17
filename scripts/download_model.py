@@ -1,13 +1,3 @@
-"""
-scripts/download_model.py — Download llava-hf/llava-1.5-7b-hf with resume support.
-
-Uses requests + streaming to avoid OOM on large safetensors shards.
-Resumes automatically if interrupted.
-
-Run:
-    conda activate gnn-kg-token
-    python scripts/download_model.py
-"""
 import os
 import sys
 import requests
@@ -18,10 +8,9 @@ BASE = "https://hf-mirror.com/llava-hf/llava-1.5-7b-hf/resolve/main"
 LOCAL = Path("models/llava-1.5-7b-hf")
 LOCAL.mkdir(parents=True, exist_ok=True)
 
-CHUNK = 8 * 1024 * 1024   # 8 MB chunks — safe for 8GB RAM
+CHUNK = 8 * 1024 * 1024
 
 FILES = [
-    # small files first
     "config.json",
     "generation_config.json",
     "preprocessor_config.json",
@@ -34,7 +23,6 @@ FILES = [
     "chat_template.json",
     "chat_template.jinja",
     "model.safetensors.index.json",
-    # large shards
     "model-00001-of-00003.safetensors",
     "model-00002-of-00003.safetensors",
     "model-00003-of-00003.safetensors",
@@ -51,7 +39,6 @@ def download_file(url: str, dest: Path, min_size: int = 1000):
     """Download with resume support via Range header."""
     existing = dest.stat().st_size if dest.exists() else 0
 
-    # check if already complete
     if existing >= min_size:
         print(f"  skip (complete): {dest.name}  ({existing/1e6:.1f} MB)")
         return

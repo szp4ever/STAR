@@ -1,52 +1,8 @@
-"""
-GNNTokenSelector: Question-aware visual token reweighting with self-attention
-and distillation loss.
-
-Architecture:
-    CLIP tokens (B, 576, 1024) -> proj -> 2D sinusoidal PE (24x24)
-    -> Self-Attention (4 heads, QK-LayerNorm) -> Scorer -> sigmoid
-    -> score_map (B, 576, 1) — soft weights for soft-merge modulation
-
-Loss design (v14):
-    Distillation loss (primary training signal):
-        KL(softmax(score_map * λ_t) || pseudo_label)
-        where pseudo_label is the FlashVLM-style fused score computed in
-        GNNLLaVA.patched_get_image_features:
-            pseudo = 0.7 * S_cross_modal + 0.3 * S_clip_cls
-            S_cross_modal = cosine(proj(visual), text_embed) in LLM space
-            S_clip_cls    = CLIP CLS min-entropy head attention
-        λ_t is the curriculum temperature, linearly annealed from
-        lambda_t_start to lambda_t_end over lambda_t_warmup_steps.
-        Early training (λ_t small): KL loss is weak, lm_loss dominates,
-        GNN learns not to destroy token information.
-        Late training (λ_t large): KL loss is strong, GNN is forced to
-        match the FlashVLM score distribution, score_map develops structure.
-
-    Diversity loss (secondary, anti-saturation):
-        Binary entropy of score_map.  Maximising entropy prevents score_map
-        from collapsing to all-0 or all-1.
-        div_loss = -H(score_map).mean()   [negative entropy, minimise → max H]
-
-QK-LayerNorm (v8, unchanged):
-    Normalizes Q and K per head before attention dot-product.
-    Prevents attention score explosion and entropy collapse.
-    Validated: attn entropy 81% -> 91%, ao_erank 27 -> 34 (validate_v8.py).
-
-instNorm: REMOVED in v14.
-    Diagnosis (2026-05-22): FlashVLM pseudo-label is nearly question-agnostic
-    (cross_q_corr=0.98), so instNorm-induced question-awareness cannot be
-    supervised by the pseudo-label.  Removing instNorm simplifies the
-    gradient path and avoids unsupervised score_map variation across questions.
-"""
 import math
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-
-# ------------------------------------------------------------------
-# 2-D sinusoidal positional encoding (unchanged from v8)
-# ------------------------------------------------------------------
 
 def _sinusoidal_2d_pe(H: int, W: int, dim: int, device) -> torch.Tensor:
     """Return (H*W, dim) sinusoidal 2-D positional encoding."""
@@ -56,8 +12,8 @@ def _sinusoidal_2d_pe(H: int, W: int, dim: int, device) -> torch.Tensor:
         torch.arange(0, half, 2, device=device).float()
         * -(math.log(10000.0) / half)
     )
-    pos_h = torch.arange(H, device=device).float().unsqueeze(1)  # (H, 1)
-    pos_w = torch.arange(W, device=device).float().unsqueeze(1)  # (W, 1)
+    pos_h = torch.arange(H, device=device).float().unsqueeze(1)
+    pos_w = torch.arange(W, device=device).float().unsqueeze(1)
 
     pe_h = torch.zeros(H, half, device=device)
     pe_h[:, 0::2] = torch.sin(pos_h * div)
@@ -67,7 +23,6 @@ def _sinusoidal_2d_pe(H: int, W: int, dim: int, device) -> torch.Tensor:
     pe_w[:, 0::2] = torch.sin(pos_w * div)
     pe_w[:, 1::2] = torch.cos(pos_w * div)
 
-    # Broadcast: (H, W, dim)
     pe = torch.cat([
         pe_h.unsqueeze(1).expand(H, W, half),
         pe_w.unsqueeze(0).expand(H, W, half),
@@ -75,58 +30,77 @@ def _sinusoidal_2d_pe(H: int, W: int, dim: int, device) -> torch.Tensor:
     return pe.view(H * W, dim)
 
 
-# ------------------------------------------------------------------
-# GNNTokenSelector
-# ------------------------------------------------------------------
+class QuestionConditionedAffinityGraph(nn.Module):
+    """One message-passing layer on the dense affinity graph in Eqs. (6)–(11)."""
+
+    def __init__(self, visual_dim: int, text_dim: int, hidden_dim: int):
+        super().__init__()
+        affinity_dim = 64
+        self.visual_relevance = nn.Linear(visual_dim, affinity_dim, bias=False)
+        self.text_relevance = nn.Linear(text_dim, affinity_dim, bias=False)
+        self.text_pool_score = nn.Linear(affinity_dim, 1, bias=False)
+        self.node_projection = nn.Linear(hidden_dim, affinity_dim)
+        self.score = nn.Linear(affinity_dim, 1, bias=False)
+        nn.init.zeros_(self.score.weight)
+
+        coordinates = torch.cartesian_prod(torch.arange(24), torch.arange(24)).float()
+        distance_squared = (coordinates[:, None] - coordinates[None, :]).square().sum(dim=-1)
+        spatial_sigma = 2.0
+        self.register_buffer(
+            "spatial_affinity",
+            torch.exp(-distance_squared / (2 * spatial_sigma ** 2)),
+            persistent=False,
+        )
+
+    def affinity(self, visual, question_embeds, question_mask=None):
+        question = self.text_relevance(question_embeds)
+        pool_logits = self.text_pool_score(question).squeeze(-1)
+        if question_mask is not None:
+            pool_logits = pool_logits.masked_fill(~question_mask, torch.finfo(pool_logits.dtype).min)
+            question = question.masked_fill(~question_mask.unsqueeze(-1), 0.0)
+        pooled_question = (pool_logits.softmax(dim=1).unsqueeze(-1) * question).sum(dim=1)
+
+        visual_query = self.visual_relevance(visual)
+        relevance = (visual_query @ pooled_question.unsqueeze(-1)).squeeze(-1)
+        relevance = torch.sigmoid(relevance / math.sqrt(visual_query.shape[-1]))
+
+        unit_visual = F.normalize(visual, dim=-1)
+        semantic = unit_visual @ unit_visual.transpose(-1, -2)
+        relevance_pairs = relevance.unsqueeze(-1) * relevance.unsqueeze(-2)
+        return ((1.0 + relevance_pairs) * semantic + self.spatial_affinity).softmax(dim=-1)
+
+    def forward(self, visual, visual_features, question_embeds, question_mask=None):
+        affinity = self.affinity(visual, question_embeds, question_mask)
+        nodes = self.node_projection(visual_features)
+        propagated = F.gelu(nodes + affinity @ nodes)
+        logits = self.score(propagated)
+        return F.log_softmax(logits, dim=1) + math.log(visual.shape[1])
+
 
 class GNNTokenSelector(nn.Module):
-    """
-    Lightweight GNN-style token scorer.
-
-    Parameters
-    ----------
-    in_dim : int
-        Dimension of CLIP visual tokens (1024 for ViT-L/14).
-    text_dim : int
-        Dimension of LLM text embeddings (5120 for LLaVA-1.5-13B).
-    hidden_dim : int
-        Internal hidden dimension (default 512).
-    lambda_coverage : float
-        Kept for checkpoint compatibility; unused in v14.
-    """
 
     def __init__(
         self,
         in_dim:    int   = 1024,
         text_dim:  int   = 5120,
         hidden_dim: int  = 512,
-        lambda_coverage: float = 0.1,   # compat only
+        lambda_coverage: float = 0.1,
     ):
         super().__init__()
         self.hidden_dim = hidden_dim
 
-        # Visual projection: CLIP dim -> hidden_dim
         self.proj = nn.Linear(in_dim, hidden_dim, bias=True)
 
-        # Self-attention with QK-LayerNorm (4 heads)
         self.attn      = nn.MultiheadAttention(hidden_dim, num_heads=4,
                                                batch_first=True)
         self.q_norm    = nn.LayerNorm(hidden_dim // 4)
         self.k_norm    = nn.LayerNorm(hidden_dim // 4)
         self.attn_norm = nn.LayerNorm(hidden_dim)
 
-        # Output projection
         self.out_proj  = nn.Linear(hidden_dim, hidden_dim, bias=True)
 
-        # Text projection: text_dim -> hidden_dim (for question context)
         self.text_proj = nn.Linear(text_dim, hidden_dim, bias=True)
 
-        # Scorer: hidden_dim -> 1, sigmoid output
-        # No LayerNorm before scorer — LN fixes input variance and caps score_map
-        # dynamic range, preventing score_std from growing with training.
-        # Instead, scorer.2 is initialized with larger std=0.3 to widen initial
-        # logit range (~[-1,1] vs default ~[-0.1,0.1]), giving strong KL gradient
-        # signal from the start without capping the output range.
         self.scorer = nn.Sequential(
             nn.Linear(hidden_dim, hidden_dim // 2, bias=True),
             nn.GELU(),
@@ -135,8 +109,21 @@ class GNNTokenSelector(nn.Module):
         nn.init.normal_(self.scorer[2].weight, mean=0.0, std=0.3)
         nn.init.constant_(self.scorer[2].bias, 0.0)
 
-        # Kept for compat
         self.lambda_coverage = lambda_coverage
+        self.affinity_graph = None
+
+    def enable_affinity_graph(self):
+        if self.affinity_graph is None:
+            self.affinity_graph = QuestionConditionedAffinityGraph(
+                self.proj.in_features, self.text_proj.in_features, self.hidden_dim,
+            ).to(device=self.proj.weight.device, dtype=self.proj.weight.dtype)
+
+    def load_selector_state(self, state, strict=True):
+        if any(key.startswith("affinity_graph.") for key in state):
+            self.enable_affinity_graph()
+        else:
+            self.affinity_graph = None
+        self.load_state_dict(state, strict=strict)
 
     def _qk_norm_attn(self, x: torch.Tensor) -> torch.Tensor:
         """Self-attention with per-head QK-LayerNorm."""
@@ -144,90 +131,77 @@ class GNNTokenSelector(nn.Module):
         H = self.attn.num_heads
         head_dim = D // H
 
-        # Project to Q, K, V
-        qkv_weight = self.attn.in_proj_weight   # (3D, D)
-        qkv_bias   = self.attn.in_proj_bias     # (3D,)
-        qkv = F.linear(x, qkv_weight, qkv_bias)  # (B, N, 3D)
-        q, k, v = qkv.chunk(3, dim=-1)           # each (B, N, D)
+        qkv_weight = self.attn.in_proj_weight
+        qkv_bias   = self.attn.in_proj_bias
+        qkv = F.linear(x, qkv_weight, qkv_bias)
+        q, k, v = qkv.chunk(3, dim=-1)
 
-        # Reshape to (B, H, N, head_dim) for per-head norm
-        q = q.view(B, N, H, head_dim).transpose(1, 2)  # (B, H, N, head_dim)
+        q = q.view(B, N, H, head_dim).transpose(1, 2)
         k = k.view(B, N, H, head_dim).transpose(1, 2)
         v = v.view(B, N, H, head_dim).transpose(1, 2)
 
         q = self.q_norm(q)
         k = self.k_norm(k)
 
-        # Scaled dot-product attention
         scale = math.sqrt(head_dim)
         attn_w = torch.softmax((q @ k.transpose(-2, -1)) / scale, dim=-1)
-        out = (attn_w @ v)                              # (B, H, N, head_dim)
-        out = out.transpose(1, 2).contiguous().view(B, N, D)  # (B, N, D)
+        out = (attn_w @ v)
+        out = out.transpose(1, 2).contiguous().view(B, N, D)
 
-        # Output projection
         out = F.linear(out, self.attn.out_proj.weight,
                        self.attn.out_proj.bias)
         return out
 
     def forward(
         self,
-        visual:          torch.Tensor,           # (B, 576, in_dim)  float32
-        question_embeds: torch.Tensor,           # (B, T, text_dim)  float32
-        cls_attn:        torch.Tensor = None,    # kept for call-site compat, unused
-        pseudo_label:    torch.Tensor = None,    # (B, 576) float32, [0,1] range
-        lambda_t:        float        = 1.0,     # curriculum temperature
+        visual:          torch.Tensor,
+        question_embeds: torch.Tensor,
+        cls_attn:        torch.Tensor = None,
+        pseudo_label:    torch.Tensor = None,
+        lambda_t:        float        = 1.0,
+        *,
+        prompt_mask: torch.Tensor = None,
+        question_mask: torch.Tensor = None,
     ) -> tuple:
-        """
-        Returns
-        -------
-        score_map   : (B, 576, 1)  sigmoid scores
-        div_loss    : scalar       diversity loss (negative binary entropy)
-        zero        : scalar zero  (contrast_loss slot, kept for compat)
-        distill_loss: scalar       KL distillation loss (0 if pseudo_label is None)
-        """
         B, N, _ = visual.shape
 
-        # --- Visual branch ---
-        x = self.proj(visual)                          # (B, 576, hidden_dim)
+        visual_features = self.proj(visual)
         pe = _sinusoidal_2d_pe(24, 24, self.hidden_dim, visual.device)
-        x = x + pe.unsqueeze(0)                        # broadcast over batch
+        x = visual_features + pe.unsqueeze(0)
 
-        # --- Question context (mean-pooled, projected) ---
-        q_ctx = self.text_proj(question_embeds.mean(dim=1, keepdim=True))  # (B, 1, hidden_dim)
-        x = x + q_ctx                                  # broadcast over tokens
+        if prompt_mask is None:
+            pooled_prompt = question_embeds.mean(dim=1, keepdim=True)
+        else:
+            weights = prompt_mask.unsqueeze(-1)
+            pooled_prompt = (question_embeds * weights).sum(dim=1, keepdim=True)
+            pooled_prompt = pooled_prompt / weights.sum(dim=1, keepdim=True).clamp_min(1)
+        q_ctx = self.text_proj(pooled_prompt)
+        x = x + q_ctx
 
-        # --- Self-attention with QK-LayerNorm ---
-        attn_out = self._qk_norm_attn(x)               # (B, 576, hidden_dim)
+        attn_out = self._qk_norm_attn(x)
         attn_out = self.attn_norm(attn_out)
 
-        # --- Output projection + residual ---
-        x = x + self.out_proj(attn_out)                # (B, 576, hidden_dim)
+        x = x + self.out_proj(attn_out)
 
-        # --- Scorer ---
-        score_logits = self.scorer(x)                      # (B, 576, 1)
-        score_map    = torch.sigmoid(score_logits)         # (B, 576, 1)
+        score_logits = self.scorer(x)
+        if self.affinity_graph is not None:
+            log_multiplier = self.affinity_graph(
+                visual, visual_features, question_embeds, question_mask,
+            )
+            score_logits = score_logits + 0.1 * log_multiplier.tanh()
+        score_map    = torch.sigmoid(score_logits)
 
-        # --- Diversity loss: maximise binary entropy of score_map ---
-        # div_loss = -H(score_map).mean()  (negative entropy)
-        # Minimising div_loss = maximising entropy = preventing saturation.
-        # Binary entropy has large gradients at saturation (p→0 or p→1),
-        # which prevents score_map from getting stuck at all-0 or all-1.
-        score_flat = score_map.squeeze(-1).clamp(1e-6, 1 - 1e-6)  # (B, N)
+        score_flat = score_map.squeeze(-1).clamp(1e-6, 1 - 1e-6)
         entropy    = -(score_flat * score_flat.log()
-                       + (1 - score_flat) * (1 - score_flat).log())  # (B, N)
+                       + (1 - score_flat) * (1 - score_flat).log())
         div_loss   = -entropy.mean()
 
         zero = score_logits.new_zeros(1).squeeze()
 
-        # --- Distillation loss: KL(softmax(score_map * λ_t) || pseudo_label) ---
-        # pseudo_label is the FlashVLM-style fused score (values in [0,1]).
-        # λ_t is the curriculum temperature: small early (weak signal, lm_loss
-        # dominates), large later (strong signal, GNN forced to match pseudo).
-        # KL divergence is computed in log-space for numerical stability.
         if pseudo_label is not None:
-            sm_sq  = score_map.squeeze(-1)                          # (B, 576)
-            pred   = F.log_softmax(sm_sq * lambda_t, dim=-1)       # (B, 576)
-            tgt    = F.softmax(pseudo_label * lambda_t, dim=-1).detach()  # (B, 576)
+            sm_sq  = score_map.squeeze(-1)
+            pred   = F.log_softmax(sm_sq * lambda_t, dim=-1)
+            tgt    = F.softmax(pseudo_label * lambda_t, dim=-1).detach()
             distill_loss = F.kl_div(pred, tgt, reduction='batchmean')
         else:
             distill_loss = zero

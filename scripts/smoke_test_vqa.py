@@ -1,10 +1,3 @@
-"""
-scripts/smoke_test_vqa.py — End-to-end pipeline smoke test.
-
-Run after model download completes:
-    conda activate gnn-kg-token
-    python scripts/smoke_test_vqa.py
-"""
 import sys, os, torch
 from pathlib import Path
 
@@ -23,7 +16,6 @@ MODEL_PATH = resolve_pretrained_model_path(
 )
 SEP = "=" * 60
 
-# ── 0. file check ────────────────────────────────────────────
 print(SEP)
 print("0. Checking model files")
 print(SEP)
@@ -40,7 +32,6 @@ for f in required:
     assert ok, f"Missing: {f}"
 print("  PASS")
 
-# ── 1. load ──────────────────────────────────────────────────
 print()
 print(SEP)
 print("1. Loading GNNLLaVA (4-bit NF4)")
@@ -59,7 +50,6 @@ print(f"  VRAM: {torch.cuda.memory_allocated()/1e9:.2f} GB")
 assert 1_000_000 < trainable < 15_000_000
 print("  PASS")
 
-# ── 2. training forward ──────────────────────────────────────
 print()
 print(SEP)
 print("2. Forward pass (train mode)")
@@ -92,7 +82,6 @@ print(f"  loss: {loss.item():.4f}")
 assert torch.isfinite(loss) and loss.item() > 0
 print("  PASS")
 
-# ── 3. backward ──────────────────────────────────────────────
 print()
 print(SEP)
 print("3. Backward pass (GNN gradient)")
@@ -103,7 +92,6 @@ assert g is not None and g.norm().item() > 0
 print(f"  GNN scorer grad norm: {g.norm().item():.4f}")
 print("  PASS")
 
-# ── 4. inference ─────────────────────────────────────────────
 print()
 print(SEP)
 print("4. Inference (generate)")
@@ -125,7 +113,6 @@ print(f"  Generated: '{answer}'")
 assert len(answer) > 0
 print("  PASS")
 
-# ── summary ──────────────────────────────────────────────────
 print()
 print(SEP)
 print("ALL SMOKE TESTS PASSED")

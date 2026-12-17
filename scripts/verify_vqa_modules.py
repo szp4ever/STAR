@@ -1,8 +1,3 @@
-"""
-scripts/verify_vqa_modules.py
-Mock verification of GNN + KG modules with CLIP-shaped tensors.
-No LLaVA required — just checks shapes, gradient flow, and loss values.
-"""
 import sys, os
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
@@ -14,12 +9,11 @@ from src.models.knowledge_gap_token import KnowledgeGapTokenModule
 
 SEP = "=" * 60
 
-# ── constants matching LLaVA-1.5 / CLIP ViT-L/14-336 ──
 B = 2
-N = 576       # (336/14)^2
+N = 576
 CLIP_DIM = 1024
 LLAMA_DIM = 4096
-T = 32        # question token length
+T = 32
 
 print(SEP)
 print("1. GNNTokenSelector — shape + gradient flow")
@@ -46,7 +40,6 @@ assert score_map.shape == (B, N, 1)
 assert weighted.shape == (B, N, CLIP_DIM)
 assert indices.shape == (B, 144)
 
-# gradient flow check
 loss = weighted.sum() + div_loss
 loss.backward()
 assert visual.grad is not None
@@ -90,7 +83,6 @@ print(SEP)
 print("3. score_map statistics — checking scorer is not saturated")
 print(SEP)
 
-# run multiple forward passes to check score diversity
 scores_list = []
 for _ in range(10):
     v = torch.randn(1, N, CLIP_DIM)
@@ -101,7 +93,6 @@ for _ in range(10):
 all_scores = torch.stack(scores_list)
 print(f"  mean: {all_scores.mean().item():.4f}  std: {all_scores.std().item():.4f}")
 print(f"  range: [{all_scores.min().item():.4f}, {all_scores.max().item():.4f}]")
-# std should be > 0.001 (not completely saturated)
 assert all_scores.std().item() > 1e-4, "Score map is saturated (no diversity)"
 print("  PASS")
 
@@ -115,7 +106,6 @@ total_kg = sum(p.numel() for p in kg.parameters())
 print(f"  GNNTokenSelector: {total_gnn:,} params")
 print(f"  KGTokenModule:    {total_kg:,} params")
 print(f"  Total trainable:  {total_gnn + total_kg:,} params")
-# should be in 3-6M range
 assert 1_000_000 < total_gnn + total_kg < 10_000_000, \
     f"Unexpected param count: {total_gnn + total_kg}"
 print("  PASS")

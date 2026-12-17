@@ -18,7 +18,6 @@ print(f"gpt:   {data[0]['conversations'][1]['value'][:80]}")
 imgs = {d["image"] for d in data}
 print(f"\nunique images: {len(imgs)}")
 
-# check how many images are already extracted
 if IMG_DIR.exists():
     extracted = {f.name for f in IMG_DIR.glob("*.jpg")}
     found = imgs & extracted

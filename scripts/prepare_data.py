@@ -1,15 +1,3 @@
-"""
-scripts/prepare_data.py — Download and prepare training data.
-
-Downloads:
-  1. LLaVA-Instruct-150K annotation JSON (from HF)
-  2. COCO 2017 train images ZIP (from COCO official, ~18GB)
-     OR a smaller subset via HF datasets
-
-Run once before training:
-    conda activate gnn-kg-token
-    python scripts/prepare_data.py
-"""
 import json
 import os
 import sys
@@ -28,7 +16,6 @@ IMG_DIR = DATA_DIR / "train2017"
 IMG_DIR.mkdir(exist_ok=True)
 
 
-# ── progress bar for urllib ──────────────────────────────────
 class _Progress(tqdm):
     def update_to(self, b=1, bsize=1, tsize=None):
         if tsize is not None:
@@ -45,7 +32,6 @@ def download_file(url: str, dest: Path, desc: str = ""):
         urllib.request.urlretrieve(url, dest, reporthook=t.update_to)
 
 
-# ── 1. LLaVA-Instruct-150K annotations ──────────────────────
 def download_llava_instruct():
     json_path = DATA_DIR / "llava_instruct_150k.json"
     if json_path.exists():
@@ -64,7 +50,6 @@ def download_llava_instruct():
     return Path(path)
 
 
-# ── 2. 20K subset ────────────────────────────────────────────
 def make_20k_subset(full_json: Path, out: Path, n: int = 20000, seed: int = 42):
     if out.exists():
         data = json.load(open(out, encoding="utf-8"))
@@ -82,7 +67,6 @@ def make_20k_subset(full_json: Path, out: Path, n: int = 20000, seed: int = 42):
     return subset
 
 
-# ── 3. COCO 2017 train images (ZIP, ~18GB) ───────────────────
 def download_coco_zip():
     """Download COCO 2017 train images as a single ZIP and extract."""
     zip_path = DATA_DIR / "train2017.zip"
@@ -92,25 +76,21 @@ def download_coco_zip():
         print(f"COCO images already extracted: {coco_dir}")
         return coco_dir
 
-    # download ZIP
     url = "http://images.cocodataset.org/zips/train2017.zip"
     print(f"Downloading COCO 2017 train images (~18GB)...")
     print(f"  from: {url}")
     download_file(url, zip_path, desc="COCO train2017.zip")
 
-    # extract
     print(f"Extracting {zip_path} ...")
     with zipfile.ZipFile(zip_path, "r") as zf:
         zf.extractall(DATA_DIR)
     print(f"  extracted to: {coco_dir}")
 
-    # remove zip to save space
     zip_path.unlink()
     print("  removed zip file")
     return coco_dir
 
 
-# ── 4. Symlink images to expected path ───────────────────────
 def link_images(coco_dir: Path, subset: list):
     """Create symlinks from datasets/llava_instruct/images/ → COCO dir."""
     needed = {item["image"] for item in subset if "image" in item}

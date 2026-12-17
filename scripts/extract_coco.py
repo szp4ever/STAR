@@ -1,9 +1,3 @@
-"""
-scripts/extract_coco.py — Extract COCO 2017 train zip and link images.
-
-Run after train2017.zip download completes:
-    python scripts/extract_coco.py
-"""
 import json
 import os
 import sys
@@ -52,7 +46,6 @@ def extract():
                 print(f"  {i+1}/{len(members)} ...")
     print(f"  extraction complete")
 
-    # remove zip to save space
     ZIP.unlink()
     print(f"  removed zip")
 

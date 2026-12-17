@@ -43,9 +43,7 @@ def compute_smeasure(pred: torch.Tensor, target: torch.Tensor, alpha: float = 0.
         x = mean_g * (mean_p / std_p) + (1 - mean_g) * (1 - mean_p) / std_p
         return x.clamp(0, 1)
 
-    # region-aware structural similarity
     s_obj = _object_score(pred_f, target_f)
-    # simple region score via correlation
     mu_p, mu_t = pred_f.mean(), target_f.mean()
     sigma_p = pred_f.std().clamp(min=1e-6)
     sigma_t = target_f.std().clamp(min=1e-6)

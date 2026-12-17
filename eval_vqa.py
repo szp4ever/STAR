@@ -18,20 +18,15 @@ from src.utils.paths import resolve_pretrained_model_path
 RUN_PY = VLM_ROOT / "run.py"
 VLM_MODEL = "GNNLLaVA"
 
-# ── V*Bench concat+FOCUS hyperparameter sweep ─────────────────────────────────
-# 13B: more rois + medium crop works best (longer context capacity)
 VSTAR_SWEEP_CONFIGS_13B = [
     (n_rois, crop_ratio)
     for n_rois     in [12, 16, 20]
     for crop_ratio in [0.3, 0.35, 0.4]
 ]
-# 7B: round 3 — fine-grained search around rois=36,crop=0.25 sweet spot
-# Round 2 best: rois=36,crop=0.25 → 52.4%; rois=40 starts declining.
-# Fine scan: rois every 1 step (32-40), crop every 0.01 (0.23-0.28).
 VSTAR_SWEEP_CONFIGS_7B = [
     (n_rois, round(crop_ratio, 2))
-    for n_rois     in range(32, 41)       # 32,33,34,35,36,37,38,39,40  (9 values)
-    for crop_ratio in [c/100 for c in range(23, 29)]  # 0.23,0.24,0.25,0.26,0.27,0.28  (6 values)
+    for n_rois     in range(32, 41)
+    for crop_ratio in [c/100 for c in range(23, 29)]
 ]
 VSTAR_VALUE_LAYERS = list(range(14, 33))
 
@@ -39,10 +34,6 @@ VSTAR_VALUE_LAYERS = list(range(14, 33))
 def _vstar_focus_concat_sweep(ckpt_path: str, model_path: str,
                                lmu_data: str, work_dir: Path,
                                configs_override: list = None) -> float:
-    """
-    Run concat+FOCUS hyperparameter sweep on VStarBench.
-    Returns best accuracy (0-100).
-    """
     import base64, io, re
     import torch.nn.functional as F
     import pandas as pd
@@ -59,7 +50,6 @@ def _vstar_focus_concat_sweep(ckpt_path: str, model_path: str,
     DEVICE = "cuda:0"
     print("[V*Bench sweep] Loading model...", flush=True)
 
-    # Load checkpoint metadata for gnn_text_dim
     try:
         meta = torch.load(ckpt_path, map_location="cpu", weights_only=False)
         gnn_text_dim = int(meta.get("gnn_text_dim", 4096))
@@ -86,7 +76,6 @@ def _vstar_focus_concat_sweep(ckpt_path: str, model_path: str,
         bold_prior = {l: out.logits[0, -1, opt_ids[l]].item() for l in "ABCDEF" if l in opt_ids}
 
     df = pd.read_csv(VSTAR_TSV, sep="\t")
-    # Select sweep configs based on model size (7B vs 13B), or use override
     if configs_override is not None:
         sweep_configs = configs_override
     else:
@@ -162,7 +151,7 @@ def _vstar_focus_concat_sweep(ckpt_path: str, model_path: str,
                 pixel_values=pv,
                 vision_feature_layer=model.llava.config.vision_feature_layer,
                 vision_feature_select_strategy=model.llava.config.vision_feature_select_strategy,
-            )[0]  # (576, D)
+            )[0]
 
     def build_concat_embeds(global_inputs, global_vis, local_vis):
         image_token_id = model.llava.config.image_token_index
@@ -219,7 +208,6 @@ def _vstar_focus_concat_sweep(ckpt_path: str, model_path: str,
             model._question_embeds = None
         return score_logits(logits, opts)
 
-    # Pre-compute per-sample data
     samples = []
     for _, row in df.iterrows():
         image = decode_image(row.get("image", ""))
@@ -248,7 +236,6 @@ def _vstar_focus_concat_sweep(ckpt_path: str, model_path: str,
 
     best_acc = base_acc
     best_label = "no_crop"
-    # sentinel (0, 0.0) means no_focus ablation: return baseline immediately
     if sweep_configs and sweep_configs[0] == (0, 0.0):
         print("[V*Bench sweep] no_focus ablation: returning baseline score.", flush=True)
         return base_acc
@@ -295,7 +282,6 @@ def _model_name_from_ckpt(ckpt_path: str) -> str:
     e.g. work_dirs/ablation/wo_div/best.pth -> GNNLLaVA_wo_div
     """
     parts = Path(ckpt_path).resolve().parts
-    # find 'ablation' or 'run_final' in path and take the next segment
     for i, p in enumerate(parts):
         if p in ("ablation", "run_final") and i + 1 < len(parts):
             return f"{VLM_MODEL}_{parts[i+1]}"
@@ -415,7 +401,6 @@ def main():
     model_name = VLM_MODEL
     ckpt_abs = str(Path(args.ckpt).resolve())
 
-    # Read gnn_text_dim and alpha_max from checkpoint metadata if available
     try:
         ckpt_meta = torch.load(ckpt_abs, map_location="cpu", weights_only=True)
         gnn_text_dim = int(ckpt_meta.get("gnn_text_dim", 4096))
@@ -501,14 +486,11 @@ def main():
                 val = float(pd.to_numeric(col, errors="coerce").mean())
                 metrics["RW-QA"] = round(_to_pct(val), 2)
             elif bench == "VStarBench":
-                # V*Bench: run concat+FOCUS hyperparameter sweep instead of
-                # reading VLMEvalKit CSV. Sweep finds best rois/crop_ratio config.
-                # no_focus ablation: skip sweep, use baseline (no_crop) score directly.
                 lmu_data = os.environ.get("LMUData", str(Path.home() / "LMUData"))
                 if args.ablation == "no_focus":
                     vstar_acc = _vstar_focus_concat_sweep(
                         ckpt_abs, model_path, lmu_data, out_dir,
-                        configs_override=[(0, 0.0)])   # sentinel: baseline only
+                        configs_override=[(0, 0.0)])
                 else:
                     vstar_acc = _vstar_focus_concat_sweep(
                         ckpt_abs, model_path, lmu_data, out_dir)
@@ -516,7 +498,6 @@ def main():
             elif bench in ("CV-Bench-2D", "CV-Bench-3D"):
                 col = df["Overall"]
                 val = float(pd.to_numeric(col, errors="coerce").mean())
-                # accumulate 2D+3D, average at the end
                 metrics.setdefault("_cvbench_sum", 0.0)
                 metrics.setdefault("_cvbench_n", 0)
                 metrics["_cvbench_sum"] += _to_pct(val)

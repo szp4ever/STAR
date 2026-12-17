@@ -1,10 +1,4 @@
 #!/usr/bin/env python3
-"""M1/M2 visual-side benchmark runner.
-
-This script intentionally reuses the existing GraphLLaVA `eval_vqa.py` entry
-point rather than duplicating VLMEvalKit logic. It records commands and metrics
-in a stable directory for main-table visual-branch runs.
-"""
 from __future__ import annotations
 
 import argparse

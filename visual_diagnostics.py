@@ -1,13 +1,4 @@
 #!/usr/bin/env python3
-"""M4 visual-side motivation diagnostics.
-
-Implements the visual-only parts of Block 4:
-- Query-aware heatmaps: same image, different questions, different token maps.
-- Diversity/completeness diagnostics from visual token weights.
-
-This is not an ablation or hyperparameter sweep. It analyzes the existing full
-visual branch from the current checkpoint.
-"""
 from __future__ import annotations
 
 import argparse

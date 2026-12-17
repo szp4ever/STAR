@@ -1,17 +1,3 @@
-"""
-Knowledge-gap driven textual token enhancement.
-
-This module implements only the textual-token branch described in the paper:
-
-    reweighted visual tokens + question tokens
-        -> cross-conditioned summaries
-        -> latent knowledge-gap token and gap intensity
-        -> prototype-bank based continuous knowledge tokens
-        -> append/insert into the text stream
-
-It is intentionally standalone. Importing this file does not patch or change
-the existing visual-token path, training loop, configs, or package exports.
-"""
 from dataclasses import dataclass
 from typing import Optional, Tuple
 
@@ -33,16 +19,6 @@ def _masked_mean(
 
 
 class CrossConditionedAttnPool(nn.Module):
-    """
-    Attention-pool one token set while conditioning it on another token set.
-
-    For Eq. (13) in the paper:
-        u_v = AttnPool(Proj_v(V_hat), T)
-        u_t = AttnPool(T, Proj_v(V_hat))
-
-    The module first lets query tokens attend to context tokens, then predicts
-    a scalar pooling score for every query token and returns a weighted sum.
-    """
 
     def __init__(self, dim: int, num_heads: int = 8, dropout: float = 0.0):
         super().__init__()
@@ -106,25 +82,6 @@ class TextualTokenOutput:
 
 
 class KnowledgeGapTextTokenModule(nn.Module):
-    """
-    Paper-aligned textual-token branch.
-
-    Args:
-        visual_dim: Dimension of reweighted visual tokens before projection.
-            Use 1024 for CLIP ViT-L/14 tokens from the current visual branch.
-        text_dim: LLM embedding dimension, e.g. 4096 for LLaVA-1.5-7B and
-            5120 for LLaVA-1.5-13B.
-        num_prototypes: Prototype-bank size N_b in Eq. (17). These become
-            continuous knowledge-token identities.
-        num_heads: Cross-attention heads used by AttnPool.
-        prototype_temperature: tau_b in Eq. (18).
-        recruitment_threshold: eta in Eq. (21).
-        recruitment_temperature: tau_omega in Eq. (21).
-        lambda_tok: Weight for the sparse recruitment regularizer.
-        gate_by_gap: Optional practical gate. False keeps Eq. (22) faithful:
-            [T; k0; {omega_m k_m}]. True additionally scales generated tokens
-            by the estimated gap score.
-    """
 
     def __init__(
         self,
@@ -267,13 +224,6 @@ def sequence_confidence_from_logits(
     labels: torch.Tensor,
     ignore_index: int = -100,
 ) -> torch.Tensor:
-    """
-    Compute c_base from Eq. (15) using the same labels produced by train_vqa.py.
-
-    c_base is the geometric mean probability of the ground-truth answer tokens
-    under the frozen base MLLM. Prompt and inserted-token positions should be
-    masked with ignore_index.
-    """
     shift_logits = logits[:, :-1, :].float()
     shift_labels = labels[:, 1:]
     valid = shift_labels.ne(ignore_index)
@@ -296,14 +246,6 @@ def insert_text_tokens(
     labels: Optional[torch.Tensor] = None,
     ignore_index: int = -100,
 ) -> Tuple[torch.Tensor, Optional[torch.Tensor], Optional[torch.Tensor]]:
-    """
-    Insert continuous textual tokens into an embedding sequence.
-
-    This helper is for future integration with the existing LLaVA forward path.
-    It does not call or mutate any model. For the current dataset format, pass
-    an insert position just before the answer span so generated knowledge tokens
-    are part of the prompt context and their labels are ignored.
-    """
     B, T, D = inputs_embeds.shape
     K = insert_tokens.shape[1]
     device = inputs_embeds.device

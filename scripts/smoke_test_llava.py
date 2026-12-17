@@ -1,11 +1,3 @@
-"""
-scripts/smoke_test_llava.py
-End-to-end smoke test after model download completes.
-Verifies: model loads, GNN hook works, forward pass runs, gradient flows.
-
-Run after download:
-    python scripts/smoke_test_llava.py
-"""
 import sys, os
 from pathlib import Path
 
@@ -75,7 +67,6 @@ from PIL import Image
 import requests
 from io import BytesIO
 
-# use a simple test image
 url = "https://upload.wikimedia.org/wikipedia/commons/thumb/4/47/PNG_transparency_demonstration_1.png/280px-PNG_transparency_demonstration_1.png"
 try:
     img = Image.open(BytesIO(requests.get(url, timeout=5).content)).convert("RGB")
@@ -103,7 +94,6 @@ print("3. Training forward + gradient flow (GNN active)")
 print(SEP)
 
 model.train()
-# mock a batch
 B = 1
 inputs_train = processor(
     text="USER: <image>\nDescribe this image.\nASSISTANT: It shows a colorful pattern.",
@@ -115,9 +105,8 @@ input_ids = inputs_train["input_ids"]
 pixel_values = inputs_train["pixel_values"]
 attention_mask = inputs_train["attention_mask"]
 
-# labels: mask prompt, supervise answer
 labels = input_ids.clone()
-labels[0, :40] = -100  # rough mask
+labels[0, :40] = -100
 
 outputs = model(
     input_ids=input_ids,

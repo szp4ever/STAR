@@ -6,24 +6,6 @@ from torch.utils.tensorboard import SummaryWriter
 
 
 class ExpLogger:
-    """Structured experiment logger: TensorBoard + JSON log + console.
-
-    Each experiment gets its own subdirectory under work_dir:
-        work_dir/
-            run_<timestamp>/
-                events.out.tfevents.*   ← TensorBoard
-                metrics.jsonl           ← one JSON object per epoch
-                config.json             ← hyperparameters snapshot
-                train.log               ← plain text console mirror
-
-    Multiple runs in the same work_dir are automatically compared
-    in TensorBoard (launch with: tensorboard --logdir work_dirs/).
-
-    Args:
-        work_dir: base directory (e.g. "work_dirs/kvasir_full")
-        cfg_dict: hyperparameter dict to snapshot
-        run_name: optional explicit run name; defaults to timestamp
-    """
 
     def __init__(self, work_dir: str, cfg_dict: dict, run_name: str | None = None):
         ts = time.strftime("%Y%m%d_%H%M%S")

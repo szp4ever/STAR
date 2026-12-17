@@ -36,6 +36,22 @@ python train_vqa.py \
   --run_name 13b_v16_run1
 ```
 
+To add the question-conditioned affinity graph to an existing visual checkpoint,
+train the graph while keeping the loaded visual scorer and backbone frozen.
+Use the matching visual training configuration and a separate run directory.
+
+```bash
+python train_vqa.py \
+  --config configs/vqa_llava15_13b_v16.py \
+  --init-affinity-from work_dirs/run_final/13b_v16_run1/best.pth \
+  --work_dir work_dirs/run_final \
+  --run_name 13b_v16_affinity
+```
+
+Pass the resulting visual checkpoint to the existing training and evaluation
+commands to enable the graph automatically. Use `--affinity-graph` when training
+the full visual branch with the graph from scratch.
+
 Train the textual branch with the trained visual checkpoint:
 
 ```bash

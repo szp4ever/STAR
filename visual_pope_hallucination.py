@@ -1,10 +1,4 @@
 #!/usr/bin/env python3
-"""M4 POPE hallucination subset analysis for the visual branch.
-
-This script evaluates the current full visual method on POPE-style yes/no
-questions and reports absent-object false positive rate. It is a diagnostic
-analysis, not a module ablation.
-"""
 from __future__ import annotations
 
 import argparse

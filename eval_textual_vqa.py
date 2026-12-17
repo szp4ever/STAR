@@ -1,11 +1,4 @@
-﻿"""
-Standalone VLMEvalKit evaluation for the combined visual + textual modules.
-
-The final SCORE evaluation uses the trained visual GNN reweighting branch and
-the trained knowledge-gap textual-token branch in one inference path. Use
---textual-only only for the old textual ablation.
-"""
-import argparse
+﻿import argparse
 import datetime
 import glob
 import json
@@ -175,7 +168,7 @@ class TextualTokenLLaVAEval(BaseModel):
     def _is_mcq(text: str) -> bool:
         return bool(re.search(r"\b[A-D]\s*[\.\:\)]\s*\S", text))
 
-    def _visual_branch(self, pixel_values, input_ids, use_visual_reweight: bool = True):
+    def _visual_branch(self, pixel_values, input_ids, attention_mask, use_visual_reweight: bool = True):
         llava = self.model.llava
         vfl = llava.config.vision_feature_layer
         vfss = llava.config.vision_feature_select_strategy
@@ -190,10 +183,10 @@ class TextualTokenLLaVAEval(BaseModel):
             selected = selected.float()
 
             if self._use_visual_branch and use_visual_reweight:
-                q_all = self.model._extract_question_embeds(input_ids).float()
-                score_map, _, _, _ = self.model.gnn_selector(
+                question_context = self.model._extract_question_embeds(input_ids, attention_mask)
+                score_map, _, _, _ = self.model._score_visual_tokens(
                     selected,
-                    q_all,
+                    question_context,
                     pseudo_label=None,
                     lambda_t=1.0,
                 )
@@ -277,6 +270,7 @@ class TextualTokenLLaVAEval(BaseModel):
         visual_tokens, projected = self._visual_branch(
             inputs["pixel_values"],
             inputs["input_ids"],
+            inputs["attention_mask"],
             use_visual_reweight=use_visual_reweight,
         )
         question_embeds, question_mask = self._question_prompt_embeds(
@@ -317,9 +311,6 @@ class TextualTokenLLaVAEval(BaseModel):
                 vals = " ".join(v.lower().strip() for _, v in opt_pairs)
                 is_spatial_binary = any(kw in vals for kw in spatial_kws)
 
-        # Reuse the validated visual-side routing: counting and A/B binary
-        # questions are evaluated without GNN reweighting, while the textual
-        # branch remains active on the resulting visual tokens.
         use_visual_reweight = not (is_counting or is_binary_ab)
 
         with torch.inference_mode():

@@ -1,11 +1,3 @@
-"""
-VLMEvalKit adapter for GNNLLaVA (HF-native LLaVA-1.5, 336x336 standard).
-
-Install:
-    1. Copy this file to: third_party/VLMEvalKit/vlmeval/vlm/gnn_llava.py
-    2. In third_party/VLMEvalKit/vlmeval/vlm/__init__.py, add:
-           from .gnn_llava import GNNLLaVAEval
-"""
 import os
 import sys
 import torch
@@ -36,18 +28,11 @@ class GNNLLaVAEval(BaseModel):
         max_new_tokens: int = 512,
         gnn_text_dim: int = 4096,
         alpha_max: float = -1.0,
-        ablation: str = "full",   # full | no_focus | no_gnn | no_bold | uniform_bold
+        ablation: str = "full",
     ):
         super().__init__()
         from src.models.gnn_llava import GNNLLaVA
 
-        # v14b validated inference config (baked in, not CLI params):
-        #   norm_vision_tokens=True, target=13.0  — restores RoPE spatial sensitivity
-        #   reweight_alpha=2.0                    — optimal for spatial/structural tasks
-        #   use_bold=True                         — removes A-bias (prior A=15.06 > B=14.69)
-        #   use_adaptive_norm=False at inference  — AdaptiveNorm trained gain=0.031 (norm≈1.5)
-        #     compresses vision tokens too aggressively, harming global perception tasks.
-        #     Fixed target=13.0 is validated optimal; AdaptiveNorm value is overridden here.
         self.model = GNNLLaVA.from_pretrained(
             model_path=model_path,
             load_4bit=load_4bit,
@@ -81,9 +66,6 @@ class GNNLLaVAEval(BaseModel):
         print(f"[GNNLLaVA] ablation={ablation}, use_bold={self._use_bold}, "
               f"reweight_alpha={self.model.reweight_alpha}")
 
-        # BOLD: precompute prior logits for A/B/C/D from text-only forward.
-        # prior[x] = logit of option x given no image and no question.
-        # Subtracting this from the actual logit removes systematic option bias.
         tok = self.processor.tokenizer
         self._option_ids = {
             'A': tok.encode('A', add_special_tokens=False)[0],
@@ -100,10 +82,6 @@ class GNNLLaVAEval(BaseModel):
             self._bold_prior = {k: 0.0 for k in 'ABCD'}
 
     def _compute_bold_prior(self) -> dict:
-        """
-        Compute BOLD prior logits via text-only LLM forward (no image).
-        Uses a neutral prompt that mirrors the MCQ answer format.
-        """
         tok = self.processor.tokenizer
         prior_prompt = "Answer with the option's letter from the given choices directly. ASSISTANT:"
         enc = tok(prior_prompt, return_tensors='pt').to(self._device)
@@ -150,25 +128,6 @@ class GNNLLaVAEval(BaseModel):
         )
         inputs = {k: v.to(self._device) for k, v in inputs.items()}
 
-        # For MCQ: four-way scoring strategy based on question type.
-        #
-        # Strategy (validated by ablation + full-set analysis):
-        #
-        #   1. counting  ("How many" in question)
-        #      → GNN off + BOLD
-        #        (200-sample: gnn_off_bold=45.5% > gnn_off_no_prior=43.0% > gnn_on=42%)
-        #
-        #   2. spatial A/B binary  (only A/B present AND option VALUES are direction words)
-        #      → GNN off + calibrated logit
-        #        (GNN has zero effect on cv_spatial; calibrated +8pp vs no_prior)
-        #
-        #   3. non-spatial A/B binary  (only A/B present, options NOT direction words)
-        #      → GNN off + no_prior
-        #        (MMBench 2-option: no_prior=75% > bold=73.3% > calibrated=63.3%)
-        #
-        #   4. all other MCQ  (3- or 4-option, MMBench-style)
-        #      → GNN on + BOLD
-        #        (GNN +3.3pp on image_quality and structuralized; BOLD +1.2pp on spatial)
         if self._is_mcq(combined_text):
             import re as _re
 
@@ -194,14 +153,11 @@ class GNNLLaVAEval(BaseModel):
                     opt_vals = ' '.join(v.lower().strip() for _, v in opt_pairs)
                     is_spatial_binary = any(kw in opt_vals for kw in _SPATIAL_OPT_KWS)
 
-            # Ablation: uniform_bold overrides four-path routing
             if self._ablation == "uniform_bold":
                 is_counting = False
                 is_spatial_binary = False
                 is_binary_ab = False
 
-            # GNN activation: only for Path 4 (other MCQ)
-            # counting/spatial_binary/non-spatial_binary: GNN off (pass-through)
             use_gnn = not (is_counting or is_binary_ab)
             if use_gnn:
                 self.model._question_embeds = self.model._extract_question_embeds(
@@ -219,13 +175,11 @@ class GNNLLaVAEval(BaseModel):
                 self.model._question_embeds = None
 
             if is_counting:
-                # Path 1: GNN off + BOLD
                 scores = {l: (img_logits[self._option_ids[l]].item()
                               - self._bold_prior.get(l, 0.0))
                           for l in present if l in self._option_ids}
 
             elif is_spatial_binary:
-                # Path 2: calibrated logit (CV-Bench spatial)
                 txt_prompt = "USER: " + combined_text + " ASSISTANT:"
                 txt_enc = self.processor.tokenizer(
                     txt_prompt, return_tensors='pt'
@@ -243,13 +197,10 @@ class GNNLLaVAEval(BaseModel):
                           for l in present if l in self._option_ids}
 
             elif is_binary_ab:
-                # Path 3: non-spatial A/B binary → no prior
-                # (MMBench Yes/No, image_quality, physical_property etc.)
                 scores = {l: img_logits[self._option_ids[l]].item()
                           for l in present if l in self._option_ids}
 
             else:
-                # Path 4: BOLD correction (3- or 4-option MCQ)
                 scores = {l: (img_logits[self._option_ids[l]].item()
                               - self._bold_prior.get(l, 0.0))
                           for l in present if l in self._option_ids}
@@ -257,7 +208,6 @@ class GNNLLaVAEval(BaseModel):
             if scores:
                 return max(scores, key=scores.get)
 
-        # Non-MCQ (or fallback): standard greedy generate
         with torch.inference_mode():
             output_ids = self.model.generate(
                 input_ids=inputs["input_ids"],
